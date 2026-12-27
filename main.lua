@@ -1,4 +1,4 @@
--- Dead Rails fast auto-bonds (Real)
+-- Dead Rails fast auto-bonds v2: force-teleports to every area/outpost
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
@@ -7,7 +7,7 @@ local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 local genv = (getgenv and getgenv()) or _G
 if genv.__DeadRailsBondsUnload then pcall(genv.__DeadRailsBondsUnload) end
-local Config = { CollectDelay = 0.03, SegmentDelay = 0.12, TeleportHeight = 3, SegmentHeight = 60, RetryAfter = 2 }
+local Config = { CollectDelay = 0.03, SegmentDelay = 0.25, TeleportHeight = 3, SegmentHeight = 250, RetryAfter = 2 }
 local running, collected = false, 0
 local connections, attempted = {}, {}
 local function connect(s, fn) local c = s:Connect(fn) table.insert(connections, c) return c end
@@ -46,25 +46,39 @@ local prompt = bond:FindFirstChildOfClass("ProximityPrompt", true)
 if prompt and genv.fireproximityprompt then pcall(genv.fireproximityprompt, prompt) end
 if genv.firetouchinterest then pcall(genv.firetouchinterest, root, part, 0) pcall(genv.firetouchinterest, root, part, 1) end
 return true end
-local currentSegment = nil
-local function nextSegment(root) local segments = workspace:FindFirstChild("RailSegments") if not segments then return nil end
-if currentSegment and currentSegment.Parent then local nxt = currentSegment:FindFirstChild("NextTrack") if nxt and nxt.Value then currentSegment = nxt.Value return currentSegment end end
-local best, bestDist = nil, math.huge
-for _, segment in segments:GetChildren() do local guide = segment:FindFirstChild("Guide") if guide and guide:IsA("BasePart") then local d = (guide.Position - root.Position).Magnitude if d < bestDist then best, bestDist = segment, d end end end
-currentSegment = best return best end
-local function farmLoop() while running do local root = getRoot() if not root then task.wait(0.2) continue end root.Anchored = true
-local bonds, didCollect = findBonds(root), false
-for _, entry in bonds do if not running then break end local last = attempted[entry.obj] if last and os.clock() - last < Config.RetryAfter and entry.obj.Parent then continue end attempted[entry.obj] = os.clock()
-if collectBond(entry.obj, root) then didCollect = true task.wait(Config.CollectDelay) if not entry.obj.Parent then collected += 1 setStatus("Collecting...") end end end
-if not running then break end
-if not didCollect then local segment = nextSegment(root) local guide = segment and segment:FindFirstChild("Guide")
-if guide and guide:IsA("BasePart") then root.AssemblyLinearVelocity = Vector3.zero root.CFrame = CFrame.new(guide.Position + Vector3.new(0, Config.SegmentHeight, 0)) setStatus("Searching for bonds...") else setStatus("No bonds found. Waiting...") end task.wait(Config.SegmentDelay) else task.wait() end end
-local root = getRoot() if root then root.Anchored = false end end
+local function equipBond() local c = LocalPlayer.Character local h = c and c:FindFirstChildOfClass("Humanoid") local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+if h and bp then for _, tool in bp:GetChildren() do if tool:IsA("Tool") and tool.Name:lower():find("bond", 1, true) then pcall(function() h:EquipTool(tool) end) end end end end
+local function collectAll(root, label) for _ = 1, 3 do if not running then return end local bonds, did = findBonds(root), false
+for _, entry in bonds do if not running then return end local last = attempted[entry.obj] if last and os.clock() - last < Config.RetryAfter and entry.obj.Parent then continue end attempted[entry.obj] = os.clock()
+if collectBond(entry.obj, root) then did = true task.wait(Config.CollectDelay) if not entry.obj.Parent then collected += 1 equipBond() setStatus(label) end end end
+if not did then break end task.wait(0.05) end end
+local STRUCTURE_WORDS = { "town", "outpost", "bank", "castle", "fort", "tesla", "house", "building", "sheriff", "church", "saloon", "station" }
+local function structuresNear(position, radius) local found, seen = {}, {}
+for _, obj in workspace:GetDescendants() do if obj:IsA("Model") and not seen[obj] then local lower = obj.Name:lower()
+for _, word in STRUCTURE_WORDS do if lower:find(word, 1, true) then local ok, pivot = pcall(function() return obj:GetPivot() end)
+if ok and (pivot.Position - position).Magnitude <= radius then seen[obj] = true table.insert(found, { obj = obj, position = pivot.Position }) end break end end end end
+table.sort(found, function(a, b) return (a.position - position).Magnitude < (b.position - position).Magnitude end) return found end
+local function orderedSegments() local folder = workspace:FindFirstChild("RailSegments") if not folder then return {} end
+local ordered, seen, current = {}, {}, folder:FindFirstChild("RailSegment") or folder:GetChildren()[1]
+while current and not seen[current] do seen[current] = true table.insert(ordered, current) local nxt = current:FindFirstChild("NextTrack") current = nxt and nxt.Value or nil end
+for _, segment in folder:GetChildren() do if not seen[segment] then table.insert(ordered, segment) end end return ordered end
+local function farmLoop() local segments = orderedSegments()
+if #segments == 0 then setStatus("No rail areas found. Join a run first.") running = false setAction("Start", Color3.fromRGB(92, 190, 110)) return end
+for index, segment in segments do if not running then break end local root = getRoot() if not root then task.wait(0.5) root = getRoot() if not root then break end end
+root.Anchored = true local label = "Area " .. index .. "/" .. #segments local guide = segment:FindFirstChild("Guide")
+if guide and guide:IsA("BasePart") then root.AssemblyLinearVelocity = Vector3.zero
+root.CFrame = CFrame.new(guide.Position + Vector3.new(0, Config.SegmentHeight, 0))
+setStatus(label .. " - loading area...") task.wait(Config.SegmentDelay) collectAll(root, label .. " - collecting...")
+for _, structure in structuresNear(guide.Position, 1200) do if not running then break end
+root.AssemblyLinearVelocity = Vector3.zero root.CFrame = CFrame.new(structure.position + Vector3.new(0, 15, 0))
+setStatus(label .. " - " .. structure.obj.Name) task.wait(0.15) collectAll(root, label .. " - " .. structure.obj.Name) end end end
+local root = getRoot() if root then root.Anchored = false end
+if running then running = false setAction("Start", Color3.fromRGB(92, 190, 110)) setStatus("Done. Every area checked.") end end
 local function stop() running = false local root = getRoot() if root then root.Anchored = false end setAction("Start", Color3.fromRGB(92, 190, 110)) setStatus("Stopped.") end
 local function unload() running = false local root = getRoot() if root then root.Anchored = false end
 for _, c in connections do pcall(function() c:Disconnect() end) end table.clear(connections)
 if gui then gui:Destroy() end if genv.__DeadRailsBondsUnload == unload then genv.__DeadRailsBondsUnload = nil end end
 genv.__DeadRailsBondsUnload = unload
 connect(closeBtn.MouseButton1Click, unload)
-connect(actionBtn.MouseButton1Click, function() if running then stop() else running = true table.clear(attempted) currentSegment = nil setAction("Stop", Color3.fromRGB(220, 70, 80)) setStatus("Collecting...") task.spawn(farmLoop) end end)
+connect(actionBtn.MouseButton1Click, function() if running then stop() else running = true table.clear(attempted) setAction("Stop", Color3.fromRGB(220, 70, 80)) setStatus("Collecting...") task.spawn(farmLoop) end end)
 setStatus("Press Start in Dead Rails.")
